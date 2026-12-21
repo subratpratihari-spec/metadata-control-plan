@@ -1,0 +1,35 @@
+
+{
+  "request_id": "REQ001",
+  "table_name": "customer",
+  "catalog": "data_catalog",
+  "schema": "bronze",
+  "table_format": "ICEBERG",
+  "source": {
+    "source_type": "KAFKA",
+    "source_name": "customer_topic",
+    "format": "JSON"
+  },
+  "columns": [
+    {
+      "name": "customer_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "customer_name",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {``
+      "name": "email",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "created_date",
+      "data_type": "TIMESTAMP",
+      "nullable": true
+    }
+  ]
+}
