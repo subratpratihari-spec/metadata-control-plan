@@ -1,13 +1,17 @@
 
-name: Contract Validation
+name: Contract Validation and DDL Generation
 
 on:
   pull_request:
     branches:
       - dev
+    paths:
+      - 'input/**'
+      - 'services/**'
+      - '.github/workflows/**'
 
 jobs:
-  validate-contract:
+  validate-and-generate-ddl:
     runs-on: ubuntu-latest
 
     steps:
@@ -19,6 +23,17 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Validate customer contract
+      - name: Validate ingestion contract
         run: |
-          python3 services/contract_validator.py
+          python services/contract_validator.py
+
+      - name: Generate Iceberg DDL
+        run: |
+          python services/ddl_generator.py
+
+      - name: Upload generated DDL
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-iceberg-ddl
+          path: output/*.sql
+          if-no-files-found: error
