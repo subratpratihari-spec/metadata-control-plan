@@ -21,7 +21,7 @@
       "data_type": "STRING",
       "nullable": true
     },
-    {``
+    {
       "name": "email",
       "data_type": "STRING",
       "nullable": true
