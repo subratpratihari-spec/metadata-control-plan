@@ -5,10 +5,6 @@ on:
   pull_request:
     branches:
       - dev
-    paths:
-      - 'input/**'
-      - 'services/contract_validator.py'
-      - '.github/workflows/**'
 
 jobs:
   validate-contract:

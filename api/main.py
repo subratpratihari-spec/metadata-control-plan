@@ -1,77 +1,122 @@
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ConfigDict
+from typing import List, Dict, Any
+from datetime import datetime
+import re
 
-from services.contract_validator import ALLOWED_TYPES
+from services.github_pr_service import (
+    create_branch,
+    upload_contract,
+    create_pull_request
+)
 
 
-# Initialize FastAPI application
 app = FastAPI(
     title="Metadata Control Plane",
-    description="Automated Metadata and DDL Management",
+    description="Automated ingestion contract management",
     version="1.0.0"
 )
 
 
-# Column definition
-class Column(BaseModel):
-    name: str
-    data_type: str
-    nullable: bool = True
+# --------------------------------------------------
+# 1. Contract Request Model
+# --------------------------------------------------
 
+class ContractRequest(BaseModel):
 
-# Contract definition
-class Contract(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
     request_id: str
     table_name: str
     catalog: str
     schema_name: str = Field(alias="schema")
     table_format: str
-    columns: list[Column]
+    source: Dict[str, Any]
+    columns: List[Dict[str, Any]]
 
 
-# Health check
-@app.get("/health")
+# --------------------------------------------------
+# 2. Health Check API
+# --------------------------------------------------
+
+@app.get("/")
 def health_check():
 
     return {
-        "status": "RUNNING",
-        "message": "Metadata Control Plane is healthy"
+        "status": "SUCCESS",
+        "message": "Metadata Control Plane API is running"
     }
 
 
-# Contract validation API
-@app.post("/contracts")
-def create_contract(contract: Contract):
+# --------------------------------------------------
+# 3. Receive Contract and Automate GitHub PR
+# --------------------------------------------------
 
-    if contract.table_format.upper() != "ICEBERG":
-        raise HTTPException(
-            status_code=400,
-            detail="Unsupported table format"
+@app.post("/api/v1/contracts")
+def receive_contract(contract: ContractRequest):
+
+    try:
+
+        # Convert Pydantic model into JSON dictionary
+        contract_data = contract.model_dump(by_alias=True)
+
+        request_id = contract_data["request_id"]
+        table_name = contract_data["table_name"]
+
+        # Create a unique branch name
+        safe_request_id = re.sub(
+            r"[^a-zA-Z0-9-]",
+            "-",
+            request_id
         )
 
-    column_names = []
+        branch_name = f"feature/contract-{safe_request_id}"
 
-    for column in contract.columns:
+        # Step 1: Create GitHub branch
+        create_branch(
+            branch_name=branch_name,
+            base_branch="dev"
+        )
 
-        if column.data_type.upper() not in ALLOWED_TYPES:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Invalid datatype: {column.data_type}"
-            )
+        # Step 2: Upload contract JSON
+        file_path = f"input/contracts/{table_name}.json"
 
-        if column.name in column_names:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Duplicate column: {column.name}"
-            )
+        upload_contract(
+            branch_name=branch_name,
+            file_path=file_path,
+            contract=contract_data
+        )
 
-        column_names.append(column.name)
+        # Step 3: Create Pull Request
+        pr_result = create_pull_request(
+            title=f"Add ingestion contract: {table_name}",
+            body=(
+                f"## New ingestion contract\n\n"
+                f"- Request ID: {request_id}\n"
+                f"- Table: {table_name}\n"
+                f"- Catalog: {contract_data['catalog']}\n"
+                f"- Schema: {contract_data['schema']}\n"
+                f"- Format: {contract_data['table_format']}\n\n"
+                f"Please review the contract."
+            ),
+            head=branch_name,
+            base="dev"
+        )
 
-    return {
-        "request_id": contract.request_id,
-        "status": "VALIDATED",
-        "table_name": contract.table_name,
-        "column_count": len(column_names),
-        "message": "Contract accepted successfully"
-    }
+        return {
+            "status": "SUCCESS",
+            "message": "Contract uploaded and Pull Request created",
+            "request_id": request_id,
+            "table_name": table_name,
+            "branch_name": branch_name,
+            "pr_number": pr_result["number"],
+            "pr_url": pr_result["html_url"]
+        }
+
+    except Exception as error:
+
+        raise HTTPException(
+            status_code=500,
+            detail=f"Contract processing failed: {str(error)}"
+        )
