@@ -1,0 +1,21 @@
+{
+  "request_id": "REQ-CI-CALLBACK-001",
+  "table_name": "customer_ci_callback_test",
+  "catalog": "data_catalog",
+  "schema": "bronze",
+  "table_format": "ICEBERG",
+  "version": "1.0.0",
+  "contact_id": "data-platform-poc",
+  "columns": [
+    {
+      "name": "customer_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "customer_name",
+      "data_type": "STRING",
+      "nullable": true
+    }
+  ]
+}
