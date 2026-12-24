@@ -199,6 +199,8 @@ def update_contract_status(
     request_id: str,
     status: str,
     source: str = "SYSTEM",
+    event_type: str = "STATUS_CHANGED",
+    message: str | None = None,
 ) -> None:
     """Update lifecycle status and append a corresponding history event."""
     allowed_statuses = {
@@ -220,7 +222,7 @@ def update_contract_status(
         INSERT INTO metadata_control.contract_event_log (
             request_id, source, event_type, status, message, event_data
         )
-        VALUES (%s, %s, 'STATUS_CHANGED', %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s)
     """
 
     with get_connection() as connection:
@@ -233,8 +235,9 @@ def update_contract_status(
                 (
                     request_id,
                     source,
+                    event_type,
                     status,
-                    f"Contract lifecycle status updated to {status}.",
+                    message or f"Contract lifecycle status updated to {status}.",
                     Jsonb({"status": status}),
                 ),
             )
