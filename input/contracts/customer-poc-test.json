@@ -1,0 +1,26 @@
+{
+  "request_id": "REQ-POC-POSTGRES-001",
+  "table_name": "customer_poc_test",
+  "catalog": "data_catalog",
+  "schema": "bronze",
+  "table_format": "ICEBERG",
+  "version": "1.0.0",
+  "contact_id": "data-platform-poc",
+  "columns": [
+    {
+      "name": "customer_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "customer_name",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "created_at",
+      "data_type": "TIMESTAMP",
+      "nullable": true
+    }
+  ]
+}
