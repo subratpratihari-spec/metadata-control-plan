@@ -28,18 +28,15 @@ jobs:
         run: |
           REQUEST_ID="$(python - <<'PY'
           import os
-
           request_id = ""
           for line in (os.environ.get("PR_BODY") or "").splitlines():
               if line.strip().startswith("- Request ID:"):
                   request_id = line.split(":", 1)[1].strip()
                   break
-
           print(request_id)
           PY
           )"
           echo "request_id=$REQUEST_ID" >> "$GITHUB_OUTPUT"
-
           if [ -n "$REQUEST_ID" ]; then
             echo "Found merged contract request ID: $REQUEST_ID"
           else
@@ -52,17 +49,20 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Update PostgreSQL status to MERGED
+      - name: Record PR merged and update PostgreSQL status
         if: steps.contract_metadata.outputs.request_id != ''
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Repository Actions secret DATABASE_URL is not configured."
             exit 1
           fi
-
           python -m services.update_registry_status \
             --request-id "$REQUEST_ID" \
-            --status "MERGED"
+            --status "MERGED" \
+            --source GITHUB_ACTIONS \
+            --event-type GITHUB_PR_MERGED \
+            --message "GitHub Pull Request #$PR_NUMBER was merged into dev."
