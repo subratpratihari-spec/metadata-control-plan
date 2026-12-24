@@ -1,122 +1,240 @@
+import re
+from typing import Any
+from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Dict, Any
-from datetime import datetime
-import re
 
 from services.github_pr_service import (
     create_branch,
     upload_contract,
-    create_pull_request
+    create_pull_request,
 )
 
+
+BASE_BRANCH = "dev"
+CONTRACT_DIRECTORY = "input/contracts"
 
 app = FastAPI(
     title="Metadata Control Plane",
     description="Automated ingestion contract management",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 
-# --------------------------------------------------
-# 1. Contract Request Model
-# --------------------------------------------------
-
-class ContractRequest(BaseModel):
-
-    model_config = ConfigDict(populate_by_name=True)
-
-    request_id: str
-    table_name: str
-    catalog: str
-    schema_name: str = Field(alias="schema")
-    table_format: str
-    source: Dict[str, Any]
-    columns: List[Dict[str, Any]]
+def _safe_slug(value: str) -> str:
+    """Convert an external identifier into a safe branch/file-name segment."""
+    slug = re.sub(r"[^a-zA-Z0-9-]+", "-", value).strip("-").lower()
+    if not slug:
+        raise HTTPException(
+            status_code=422,
+            detail="Contract identifier must contain letters or numbers.",
+        )
+    return slug[:70].rstrip("-")
 
 
-# --------------------------------------------------
-# 2. Health Check API
-# --------------------------------------------------
+def _get_contract_metadata(contract: dict[str, Any]) -> dict[str, str]:
+    """
+    Recognize both supported contract envelopes.
 
-@app.get("/")
-def health_check():
+    Legacy contract:
+      request_id, table_name, catalog, schema, table_format, columns
+
+    Versioned contract:
+      spec_version, id, version, source_schema, curated_schema, targets
+    """
+    legacy_fields = {
+        "table_name",
+        "catalog",
+        "schema",
+        "table_format",
+        "columns",
+    }
+    versioned_fields = {
+        "spec_version",
+        "id",
+        "version",
+        "source_schema",
+        "curated_schema",
+        "targets",
+    }
+
+    if legacy_fields.issubset(contract):
+        if not isinstance(contract["columns"], list) or not contract["columns"]:
+            raise HTTPException(
+                status_code=422,
+                detail="'columns' must be a non-empty array.",
+            )
+
+        table_name = str(contract["table_name"]).strip()
+        if not table_name:
+            raise HTTPException(status_code=422, detail="'table_name' cannot be empty.")
+
+        request_id = str(
+            contract.get("request_id") or f"{_safe_slug(table_name)}-{uuid4().hex[:8]}"
+        )
+        contract_kind = "legacy"
+        contract_identifier = table_name
+        version = str(contract.get("version", "unspecified"))
+        target_description = (
+            f"{contract['catalog']}.{contract['schema']}.{table_name}"
+        )
+
+    elif versioned_fields.issubset(contract):
+        contract_id = str(contract["id"]).strip()
+        version = str(contract["version"]).strip()
+        targets = contract["targets"]
+
+        if not contract_id or not version:
+            raise HTTPException(
+                status_code=422,
+                detail="'id' and 'version' must be non-empty strings.",
+            )
+        if not isinstance(targets, list) or not targets:
+            raise HTTPException(
+                status_code=422,
+                detail="'targets' must be a non-empty array.",
+            )
+        if not isinstance(contract["source_schema"], dict) or not isinstance(
+            contract["source_schema"].get("columns"), list
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="'source_schema.columns' must be an array.",
+            )
+        if not isinstance(contract["curated_schema"], dict) or not isinstance(
+            contract["curated_schema"].get("columns"), list
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="'curated_schema.columns' must be an array.",
+            )
+
+        target_tables = [
+            str(target.get("table"))
+            for target in targets
+            if isinstance(target, dict) and target.get("table")
+        ]
+        if len(target_tables) != len(targets):
+            raise HTTPException(
+                status_code=422,
+                detail="Every target must contain a non-empty 'table' value.",
+            )
+
+        table_name = contract_id.rsplit(".", 1)[-1]
+        contract_identifier = contract_id.replace(".", "_")
+        request_id = (
+            f"{_safe_slug(contract_identifier)}-{_safe_slug(version)}-"
+            f"{uuid4().hex[:8]}"
+        )
+        contract_kind = "versioned"
+        target_description = ", ".join(target_tables)
+
+    else:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Unsupported contract structure. Supply either the legacy "
+                "customer contract fields or the versioned contract fields "
+                "(spec_version, id, version, source_schema, curated_schema, targets)."
+            ),
+        )
+
+    if not table_name:
+        raise HTTPException(status_code=422, detail="Unable to determine table name.")
 
     return {
-        "status": "SUCCESS",
-        "message": "Metadata Control Plane API is running"
+        "request_id": request_id,
+        "table_name": table_name,
+        "contract_kind": contract_kind,
+        "contract_identifier": contract_identifier,
+        "version": version,
+        "target_description": target_description,
     }
 
 
-# --------------------------------------------------
-# 3. Receive Contract and Automate GitHub PR
-# --------------------------------------------------
+@app.get("/")
+def health_check():
+    return {
+        "status": "SUCCESS",
+        "message": "Metadata Control Plane API is running",
+    }
+
 
 @app.post("/api/v1/contracts")
-def receive_contract(contract: ContractRequest):
+def receive_contract(contract: dict[str, Any]):
+    """
+    Accept a legacy or versioned ingestion contract, commit it to a new
+    GitHub branch, and open a pull request against the dev branch.
+
+    Detailed schema validation is performed by the CI workflow after the PR
+    is created. The original submitted JSON is preserved without reshaping.
+    """
+    metadata = _get_contract_metadata(contract)
+
+    request_id = metadata["request_id"]
+    table_name = metadata["table_name"]
+    contract_kind = metadata["contract_kind"]
+
+    if contract_kind == "legacy":
+        file_stem = _safe_slug(table_name)
+    else:
+        file_stem = _safe_slug(metadata["contract_identifier"])
+
+    branch_name = f"feature/contract-{_safe_slug(request_id)}"
+    file_path = f"{CONTRACT_DIRECTORY}/{file_stem}.json"
 
     try:
-
-        # Convert Pydantic model into JSON dictionary
-        contract_data = contract.model_dump(by_alias=True)
-
-        request_id = contract_data["request_id"]
-        table_name = contract_data["table_name"]
-
-        # Create a unique branch name
-        safe_request_id = re.sub(
-            r"[^a-zA-Z0-9-]",
-            "-",
-            request_id
-        )
-
-        branch_name = f"feature/contract-{safe_request_id}"
-
-        # Step 1: Create GitHub branch
+        # 1. Create a feature branch from dev.
         create_branch(
             branch_name=branch_name,
-            base_branch="dev"
+            base_branch=BASE_BRANCH,
         )
 
-        # Step 2: Upload contract JSON
-        file_path = f"input/contracts/{table_name}.json"
-
+        # 2. Upload the exact submitted JSON contract.
         upload_contract(
             branch_name=branch_name,
             file_path=file_path,
-            contract=contract_data
+            contract=contract,
         )
 
-        # Step 3: Create Pull Request
+        # 3. Create a pull request against dev.
         pr_result = create_pull_request(
-            title=f"Add ingestion contract: {table_name}",
+            title=f"Add ingestion contract: {table_name} ({metadata['version']})",
             body=(
-                f"## New ingestion contract\n\n"
+                "## Ingestion contract submission\n\n"
                 f"- Request ID: {request_id}\n"
-                f"- Table: {table_name}\n"
-                f"- Catalog: {contract_data['catalog']}\n"
-                f"- Schema: {contract_data['schema']}\n"
-                f"- Format: {contract_data['table_format']}\n\n"
-                f"Please review the contract."
+                f"- Contract type: {contract_kind}\n"
+                f"- Contract identifier: {metadata['contract_identifier']}\n"
+                f"- Version: {metadata['version']}\n"
+                f"- Target table(s): {metadata['target_description']}\n"
+                f"- Contract file: `{file_path}`\n\n"
+                "CI will validate the submitted contract and generate the "
+                "corresponding DDL artifact. Please review before merging."
             ),
             head=branch_name,
-            base="dev"
+            base=BASE_BRANCH,
         )
+
+        if not pr_result:
+            raise RuntimeError("GitHub did not return a Pull Request result.")
 
         return {
             "status": "SUCCESS",
-            "message": "Contract uploaded and Pull Request created",
+            "message": "Contract uploaded and Pull Request created.",
             "request_id": request_id,
+            "contract_kind": contract_kind,
+            "contract_identifier": metadata["contract_identifier"],
             "table_name": table_name,
+            "contract_file": file_path,
             "branch_name": branch_name,
             "pr_number": pr_result["number"],
-            "pr_url": pr_result["html_url"]
+            "pr_url": pr_result["html_url"],
         }
 
+    except HTTPException:
+        raise
     except Exception as error:
-
         raise HTTPException(
-            status_code=500,
-            detail=f"Contract processing failed: {str(error)}"
-        )
+            status_code=502,
+            detail=f"GitHub contract submission failed: {error}",
+        ) from error
