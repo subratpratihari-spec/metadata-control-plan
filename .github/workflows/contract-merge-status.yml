@@ -1,0 +1,68 @@
+name: Update PostgreSQL Status on PR Merge
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - dev
+
+jobs:
+  update-merged-contract:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Extract request ID from merged PR
+        id: contract_metadata
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          REQUEST_ID="$(python - <<'PY'
+          import os
+
+          request_id = ""
+          for line in (os.environ.get("PR_BODY") or "").splitlines():
+              if line.strip().startswith("- Request ID:"):
+                  request_id = line.split(":", 1)[1].strip()
+                  break
+
+          print(request_id)
+          PY
+          )"
+          echo "request_id=$REQUEST_ID" >> "$GITHUB_OUTPUT"
+
+          if [ -n "$REQUEST_ID" ]; then
+            echo "Found merged contract request ID: $REQUEST_ID"
+          else
+            echo "No API request ID found. Skipping PostgreSQL registry update."
+          fi
+
+      - name: Install Python dependencies
+        if: steps.contract_metadata.outputs.request_id != ''
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Update PostgreSQL status to MERGED
+        if: steps.contract_metadata.outputs.request_id != ''
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Repository Actions secret DATABASE_URL is not configured."
+            exit 1
+          fi
+
+          python -m services.update_registry_status \
+            --request-id "$REQUEST_ID" \
+            --status "MERGED"
