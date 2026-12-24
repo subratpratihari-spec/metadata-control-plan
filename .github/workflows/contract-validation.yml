@@ -49,18 +49,58 @@ jobs:
           if [ -n "$REQUEST_ID" ]; then
             echo "Found API request ID: $REQUEST_ID"
           else
-            echo "No API request ID found. Registry callback will be skipped for this PR."
+            echo "No API request ID found. Registry events will be skipped for this PR."
           fi
+
+      - name: Record CI started
+        if: steps.contract_metadata.outputs.request_id != ''
+        env:
+          REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+        run: |
+          python -m services.log_registry_event \
+            --request-id "$REQUEST_ID" \
+            --source GITHUB_ACTIONS \
+            --event-type CI_STARTED \
+            --status STARTED \
+            --message "GitHub Actions contract validation workflow started."
 
       - name: Validate ingestion contract
         id: validate_contract
         run: |
           python services/contract_validator.py
 
+      - name: Record contract validation result
+        if: always() && steps.contract_metadata.outputs.request_id != ''
+        env:
+          REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+          STEP_OUTCOME: ${{ steps.validate_contract.outcome }}
+        run: |
+          STATUS="$(printf '%s' "$STEP_OUTCOME" | tr '[:lower:]' '[:upper:]')"
+          python -m services.log_registry_event \
+            --request-id "$REQUEST_ID" \
+            --source GITHUB_ACTIONS \
+            --event-type CONTRACT_VALIDATION \
+            --status "$STATUS" \
+            --message "Contract validation outcome: $STEP_OUTCOME."
+
       - name: Generate Iceberg DDL
         id: generate_ddl
         run: |
           python services/ddl_generator.py
+
+      - name: Record DDL generation result
+        if: always() && steps.contract_metadata.outputs.request_id != ''
+        env:
+          REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+          STEP_OUTCOME: ${{ steps.generate_ddl.outcome }}
+        run: |
+          STATUS="$(printf '%s' "$STEP_OUTCOME" | tr '[:lower:]' '[:upper:]')"
+          python -m services.log_registry_event \
+            --request-id "$REQUEST_ID" \
+            --source GITHUB_ACTIONS \
+            --event-type DDL_GENERATION \
+            --status "$STATUS" \
+            --message "DDL generation outcome: $STEP_OUTCOME."
 
       - name: Upload generated DDL
         id: upload_ddl
@@ -69,6 +109,20 @@ jobs:
           name: generated-iceberg-ddl
           path: output/*.sql
           if-no-files-found: error
+
+      - name: Record DDL artifact result
+        if: always() && steps.contract_metadata.outputs.request_id != ''
+        env:
+          REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
+          STEP_OUTCOME: ${{ steps.upload_ddl.outcome }}
+        run: |
+          STATUS="$(printf '%s' "$STEP_OUTCOME" | tr '[:lower:]' '[:upper:]')"
+          python -m services.log_registry_event \
+            --request-id "$REQUEST_ID" \
+            --source GITHUB_ACTIONS \
+            --event-type DDL_ARTIFACT_UPLOAD \
+            --status "$STATUS" \
+            --message "Generated DDL artifact upload outcome: $STEP_OUTCOME."
 
       - name: Update PostgreSQL contract status
         if: always() && steps.contract_metadata.outputs.request_id != ''
@@ -81,7 +135,6 @@ jobs:
         run: |
           if [ -z "$DATABASE_URL" ]; then
             echo "::error::Repository Actions secret DATABASE_URL is not configured."
-            echo "Add the Supabase PostgreSQL connection string as Settings > Secrets and variables > Actions > New repository secret."
             exit 1
           fi
 
@@ -96,4 +149,5 @@ jobs:
           echo "Updating registry status to $STATUS for request $REQUEST_ID"
           python -m services.update_registry_status \
             --request-id "$REQUEST_ID" \
-            --status "$STATUS"
+            --status "$STATUS" \
+            --source GITHUB_ACTIONS
