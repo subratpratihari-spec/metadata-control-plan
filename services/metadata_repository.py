@@ -25,6 +25,89 @@ def get_connection():
     )
 
 
+def log_contract_event(
+    request_id: str,
+    source: str,
+    event_type: str,
+    message: str,
+    status: str | None = None,
+    event_data: dict[str, Any] | None = None,
+) -> None:
+    """Append an immutable execution event for a registered contract."""
+    query = """
+        INSERT INTO metadata_control.contract_event_log (
+            request_id,
+            source,
+            event_type,
+            status,
+            message,
+            event_data
+        )
+        VALUES (%s, %s, %s, %s, %s, %s)
+    """
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                query,
+                (
+                    request_id,
+                    source,
+                    event_type,
+                    status,
+                    message,
+                    Jsonb(event_data or {}),
+                ),
+            )
+
+
+def fetch_contract_events(
+    after_id: int = 0,
+    request_id: str | None = None,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    """Fetch event rows in ascending ID order for replay and live monitoring."""
+    if request_id:
+        query = """
+            SELECT id, request_id, source, event_type, status,
+                   message, event_data, created_at
+            FROM metadata_control.contract_event_log
+            WHERE id > %s AND request_id = %s
+            ORDER BY id
+            LIMIT %s
+        """
+        params = (after_id, request_id, limit)
+    else:
+        query = """
+            SELECT id, request_id, source, event_type, status,
+                   message, event_data, created_at
+            FROM metadata_control.contract_event_log
+            WHERE id > %s
+            ORDER BY id
+            LIMIT %s
+        """
+        params = (after_id, limit)
+
+    with get_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(query, params)
+            rows = cursor.fetchall()
+
+    return [
+        {
+            "id": row[0],
+            "request_id": row[1],
+            "source": row[2],
+            "event_type": row[3],
+            "status": row[4],
+            "message": row[5],
+            "event_data": row[6],
+            "created_at": row[7],
+        }
+        for row in rows
+    ]
+
+
 def create_contract_record(
     request_id: str,
     contract_id: str,
@@ -33,8 +116,8 @@ def create_contract_record(
     contact_id: str | None,
     contract_json: dict[str, Any],
 ) -> None:
-    """Register the original contract payload before GitHub processing begins."""
-    query = """
+    """Register the original JSON and its first event atomically."""
+    insert_query = """
         INSERT INTO metadata_control.contract_registry (
             request_id,
             contract_id,
@@ -46,11 +129,17 @@ def create_contract_record(
         )
         VALUES (%s, %s, %s, %s, %s, %s, 'RECEIVED')
     """
+    event_query = """
+        INSERT INTO metadata_control.contract_event_log (
+            request_id, source, event_type, status, message, event_data
+        )
+        VALUES (%s, 'FASTAPI', 'CONTRACT_RECEIVED', 'RECEIVED', %s, %s)
+    """
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                query,
+                insert_query,
                 (
                     request_id,
                     contract_id,
@@ -60,6 +149,14 @@ def create_contract_record(
                     Jsonb(contract_json),
                 ),
             )
+            cursor.execute(
+                event_query,
+                (
+                    request_id,
+                    "Contract received and registered in PostgreSQL.",
+                    Jsonb({"contract_id": contract_id, "version": contract_version}),
+                ),
+            )
 
 
 def update_contract_pr(
@@ -67,8 +164,8 @@ def update_contract_pr(
     pr_number: int,
     pr_url: str,
 ) -> None:
-    """Save GitHub PR details and move the registry record to PR_CREATED."""
-    query = """
+    """Save GitHub PR details and record the PR_CREATED lifecycle event."""
+    update_query = """
         UPDATE metadata_control.contract_registry
         SET
             pr_number = %s,
@@ -76,16 +173,34 @@ def update_contract_pr(
             pr_status = 'PR_CREATED'
         WHERE request_id = %s
     """
+    event_query = """
+        INSERT INTO metadata_control.contract_event_log (
+            request_id, source, event_type, status, message, event_data
+        )
+        VALUES (%s, 'FASTAPI', 'GITHUB_PR_CREATED', 'PR_CREATED', %s, %s)
+    """
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(query, (pr_number, pr_url, request_id))
+            cursor.execute(update_query, (pr_number, pr_url, request_id))
             if cursor.rowcount == 0:
                 raise ValueError(f"No contract registry record found for {request_id}.")
+            cursor.execute(
+                event_query,
+                (
+                    request_id,
+                    f"GitHub Pull Request #{pr_number} created.",
+                    Jsonb({"pr_number": pr_number, "pr_url": pr_url}),
+                ),
+            )
 
 
-def update_contract_status(request_id: str, status: str) -> None:
-    """Update a contract lifecycle status after an asynchronous processing event."""
+def update_contract_status(
+    request_id: str,
+    status: str,
+    source: str = "SYSTEM",
+) -> None:
+    """Update lifecycle status and append a corresponding history event."""
     allowed_statuses = {
         "RECEIVED",
         "PR_CREATED",
@@ -96,14 +211,30 @@ def update_contract_status(request_id: str, status: str) -> None:
     if status not in allowed_statuses:
         raise ValueError(f"Unsupported contract status: {status}")
 
-    query = """
+    update_query = """
         UPDATE metadata_control.contract_registry
         SET pr_status = %s
         WHERE request_id = %s
     """
+    event_query = """
+        INSERT INTO metadata_control.contract_event_log (
+            request_id, source, event_type, status, message, event_data
+        )
+        VALUES (%s, %s, 'STATUS_CHANGED', %s, %s, %s)
+    """
 
     with get_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(query, (status, request_id))
+            cursor.execute(update_query, (status, request_id))
             if cursor.rowcount == 0:
                 raise ValueError(f"No contract registry record found for {request_id}.")
+            cursor.execute(
+                event_query,
+                (
+                    request_id,
+                    source,
+                    status,
+                    f"Contract lifecycle status updated to {status}.",
+                    Jsonb({"status": status}),
+                ),
+            )
