@@ -113,9 +113,9 @@ def _render_create_table(table_name: str, columns: list[str]) -> str:
         validate_identifier(part, f"table name component {index + 1}")
 
     return (
-        f"CREATE TABLE {'.'.join(parts)} (\\n"
-        + ",\\n".join(columns)
-        + "\\n)\\nUSING ICEBERG;"
+        f"CREATE TABLE {'.'.join(parts)} (\n"
+        + ",\n".join(columns)
+        + "\n)\nUSING ICEBERG;"
     )
 
 
@@ -306,7 +306,7 @@ def main() -> int:
             outputs = generate_ddl_outputs(contract)
             for filename, ddl in outputs:
                 output_file = OUTPUT_DIR / filename
-                output_file.write_text(ddl + "\\n", encoding="utf-8")
+                output_file.write_text(ddl + "\n", encoding="utf-8")
                 print(f"DDL generated: {output_file.relative_to(PROJECT_DIR)}")
                 print(ddl)
                 print()
