@@ -1,3 +1,4 @@
+import logging
 import re
 from typing import Any
 from uuid import uuid4
@@ -9,6 +10,10 @@ from services.github_pr_service import (
     upload_contract,
     create_pull_request,
 )
+
+
+# Uvicorn error logger writes application messages to the API terminal.
+logger = logging.getLogger("uvicorn.error")
 
 
 BASE_BRANCH = "dev"
@@ -163,41 +168,67 @@ def health_check():
 @app.post("/api/v1/contracts")
 def receive_contract(contract: dict[str, Any]):
     """
-    Accept a legacy or versioned ingestion contract, commit it to a new
-    GitHub branch, and open a pull request against the dev branch.
+    Accept a legacy or versioned ingestion contract, upload it to a new
+    GitHub branch, and open a pull request against dev.
 
-    Detailed schema validation is performed by the CI workflow after the PR
-    is created. The original submitted JSON is preserved without reshaping.
+    Detailed schema validation and DDL generation are performed by
+    GitHub Actions after the PR is created.
     """
-    metadata = _get_contract_metadata(contract)
-
-    request_id = metadata["request_id"]
-    table_name = metadata["table_name"]
-    contract_kind = metadata["contract_kind"]
-
-    if contract_kind == "legacy":
-        file_stem = _safe_slug(table_name)
-    else:
-        file_stem = _safe_slug(metadata["contract_identifier"])
-
-    branch_name = f"feature/contract-{_safe_slug(request_id)}"
-    file_path = f"{CONTRACT_DIRECTORY}/{file_stem}.json"
+    logger.info("=" * 68)
+    logger.info("METADATA CONTROL PLANE | New contract submission received")
 
     try:
-        # 1. Create a feature branch from dev.
+        # 1. Recognize the submitted contract before any GitHub operation.
+        metadata = _get_contract_metadata(contract)
+
+        request_id = metadata["request_id"]
+        table_name = metadata["table_name"]
+        contract_kind = metadata["contract_kind"]
+
+        logger.info(
+            "[1/4] Contract recognized | request_id=%s | type=%s | id=%s | version=%s",
+            request_id,
+            contract_kind,
+            metadata["contract_identifier"],
+            metadata["version"],
+        )
+        logger.info("Target table(s): %s", metadata["target_description"])
+
+        if contract_kind == "legacy":
+            file_stem = _safe_slug(table_name)
+        else:
+            file_stem = _safe_slug(metadata["contract_identifier"])
+
+        branch_name = f"feature/contract-{_safe_slug(request_id)}"
+        file_path = f"{CONTRACT_DIRECTORY}/{file_stem}.json"
+
+        # 2. Create a GitHub feature branch from dev.
+        logger.info(
+            "[2/4] Creating GitHub branch '%s' from '%s'",
+            branch_name,
+            BASE_BRANCH,
+        )
         create_branch(
             branch_name=branch_name,
             base_branch=BASE_BRANCH,
         )
+        logger.info("[2/4] SUCCESS | GitHub branch created")
 
-        # 2. Upload the exact submitted JSON contract.
+        # 3. Upload the exact submitted JSON.
+        logger.info("[3/4] Uploading contract to '%s'", file_path)
         upload_contract(
             branch_name=branch_name,
             file_path=file_path,
             contract=contract,
         )
+        logger.info("[3/4] SUCCESS | Contract JSON uploaded")
 
-        # 3. Create a pull request against dev.
+        # 4. Create the pull request against dev.
+        logger.info(
+            "[4/4] Creating Pull Request | head=%s | base=%s",
+            branch_name,
+            BASE_BRANCH,
+        )
         pr_result = create_pull_request(
             title=f"Add ingestion contract: {table_name} ({metadata['version']})",
             body=(
@@ -207,9 +238,9 @@ def receive_contract(contract: dict[str, Any]):
                 f"- Contract identifier: {metadata['contract_identifier']}\n"
                 f"- Version: {metadata['version']}\n"
                 f"- Target table(s): {metadata['target_description']}\n"
-                f"- Contract file: `{file_path}`\n\n"
-                "CI will validate the submitted contract and generate the "
-                "corresponding DDL artifact. Please review before merging."
+                f"- Contract file: \`{file_path}\`\n\n"
+                "GitHub Actions will validate the submitted contract and "
+                "generate a DDL artifact. Please review the checks and artifact."
             ),
             head=branch_name,
             base=BASE_BRANCH,
@@ -217,6 +248,19 @@ def receive_contract(contract: dict[str, Any]):
 
         if not pr_result:
             raise RuntimeError("GitHub did not return a Pull Request result.")
+
+        pr_number = pr_result.get("number")
+        pr_url = pr_result.get("html_url")
+        if not pr_number or not pr_url:
+            raise RuntimeError(
+                "GitHub PR response did not include the PR number and URL."
+            )
+
+        logger.info("[4/4] SUCCESS | Pull Request #%s created", pr_number)
+        logger.info("Pull Request URL: %s", pr_url)
+        logger.info("API submission completed successfully.")
+        logger.info("GitHub Actions CI will now validate the PR.")
+        logger.info("=" * 68)
 
         return {
             "status": "SUCCESS",
@@ -227,14 +271,25 @@ def receive_contract(contract: dict[str, Any]):
             "table_name": table_name,
             "contract_file": file_path,
             "branch_name": branch_name,
-            "pr_number": pr_result["number"],
-            "pr_url": pr_result["html_url"],
+            "pr_number": pr_number,
+            "pr_url": pr_url,
         }
 
-    except HTTPException:
+    except HTTPException as error:
+        logger.warning(
+            "Contract rejected before GitHub submission | status=%s | detail=%s",
+            error.status_code,
+            error.detail,
+        )
+        logger.info("=" * 68)
         raise
-    except Exception as error:
+
+    except Exception:
+        # Do not print credentials or request headers in logs.
+        logger.exception("Contract submission failed during GitHub processing.")
+        logger.info("API submission failed.")
+        logger.info("=" * 68)
         raise HTTPException(
             status_code=502,
-            detail=f"GitHub contract submission failed: {error}",
-        ) from error
+            detail="Contract submission to GitHub failed. Check API terminal logs.",
+        )
