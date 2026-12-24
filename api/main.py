@@ -14,6 +14,7 @@ from services.metadata_repository import (
     create_contract_record,
     update_contract_pr,
     update_contract_status,
+    log_contract_event,
 )
 
 
@@ -264,6 +265,14 @@ def receive_contract(contract: dict[str, Any]):
                 base_branch=BASE_BRANCH,
             )
             logger.info("[3/5] SUCCESS | GitHub branch created")
+            log_contract_event(
+                request_id=request_id,
+                source="FASTAPI",
+                event_type="GITHUB_BRANCH_CREATED",
+                message=f"GitHub branch '{branch_name}' created from '{BASE_BRANCH}'.",
+                status="SUCCESS",
+                event_data={"branch_name": branch_name, "base_branch": BASE_BRANCH},
+            )
 
             # 4. Upload the exact submitted JSON contract.
             logger.info("[4/5] Uploading contract to '%s'", file_path)
@@ -273,6 +282,14 @@ def receive_contract(contract: dict[str, Any]):
                 contract=contract,
             )
             logger.info("[4/5] SUCCESS | Contract JSON uploaded")
+            log_contract_event(
+                request_id=request_id,
+                source="FASTAPI",
+                event_type="CONTRACT_JSON_UPLOADED",
+                message=f"Contract JSON uploaded to '{file_path}'.",
+                status="SUCCESS",
+                event_data={"file_path": file_path, "branch_name": branch_name},
+            )
 
             # 5. Create the pull request against dev.
             logger.info(
