@@ -26,7 +26,7 @@ ALLOWED_SIMPLE_TYPES = {
 
 IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 DECIMAL_PATTERN = re.compile(
-    r"^DECIMAL\\s*\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\)$",
+    r"^DECIMAL\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)$",
     re.IGNORECASE,
 )
 
