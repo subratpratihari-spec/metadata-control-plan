@@ -18,10 +18,19 @@ def main() -> int:
         required=True,
         choices=("VALIDATED", "FAILED", "MERGED"),
     )
+    parser.add_argument("--source", default="GITHUB_ACTIONS")
+    parser.add_argument("--event-type", default="STATUS_CHANGED")
+    parser.add_argument("--message", default=None)
     args = parser.parse_args()
 
     try:
-        update_contract_status(args.request_id, args.status)
+        update_contract_status(
+            request_id=args.request_id,
+            status=args.status,
+            source=args.source,
+            event_type=args.event_type,
+            message=args.message,
+        )
     except Exception:
         logger.exception(
             "Could not update contract registry status for request_id=%s",
@@ -30,9 +39,10 @@ def main() -> int:
         return 1
 
     logger.info(
-        "Registry status updated | request_id=%s | status=%s",
+        "Registry status updated | request_id=%s | status=%s | source=%s",
         args.request_id,
         args.status,
+        args.source,
     )
     return 0
 
