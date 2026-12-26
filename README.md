@@ -83,3 +83,7 @@ SELECT
 FROM metadata_control.contract_registry
 ORDER BY contract_date DESC;
 ```
+
+## Event-log demonstration contract
+
+The `customer_event_log_test` contract (`REQ-EVENT-LOG-20261226-001`) is a POC test submission used to verify that FastAPI and GitHub Actions write lifecycle events to `metadata_control.contract_event_log`.

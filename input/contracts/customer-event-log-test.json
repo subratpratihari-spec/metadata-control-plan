@@ -1,0 +1,26 @@
+{
+  "request_id": "REQ-EVENT-LOG-20261226-001",
+  "table_name": "customer_event_log_test",
+  "catalog": "data_catalog",
+  "schema": "bronze",
+  "table_format": "ICEBERG",
+  "version": "1.0.0",
+  "contact_id": "data-platform-poc",
+  "columns": [
+    {
+      "name": "customer_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "customer_name",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "email",
+      "data_type": "STRING",
+      "nullable": true
+    }
+  ]
+}
