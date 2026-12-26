@@ -55,6 +55,7 @@ jobs:
       - name: Record CI started
         if: steps.contract_metadata.outputs.request_id != ''
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
         run: |
           python -m services.log_registry_event \
@@ -72,6 +73,7 @@ jobs:
       - name: Record contract validation result
         if: always() && steps.contract_metadata.outputs.request_id != ''
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
           STEP_OUTCOME: ${{ steps.validate_contract.outcome }}
         run: |
@@ -91,6 +93,7 @@ jobs:
       - name: Record DDL generation result
         if: always() && steps.contract_metadata.outputs.request_id != ''
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
           STEP_OUTCOME: ${{ steps.generate_ddl.outcome }}
         run: |
@@ -113,6 +116,7 @@ jobs:
       - name: Record DDL artifact result
         if: always() && steps.contract_metadata.outputs.request_id != ''
         env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
           REQUEST_ID: ${{ steps.contract_metadata.outputs.request_id }}
           STEP_OUTCOME: ${{ steps.upload_ddl.outcome }}
         run: |
