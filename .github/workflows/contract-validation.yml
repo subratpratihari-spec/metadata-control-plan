@@ -28,29 +28,64 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
 
-      - name: Extract request ID from API-created PR
+      - name: Extract API contract metadata from PR
         id: contract_metadata
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          REQUEST_ID="$(python - <<'PY'
+          python - <<'PY'
           import os
+          import re
+          import sys
+          from pathlib import PurePosixPath
 
+          body = os.environ.get("PR_BODY") or ""
           request_id = ""
-          for line in (os.environ.get("PR_BODY") or "").splitlines():
-              if line.strip().startswith("- Request ID:"):
-                  request_id = line.split(":", 1)[1].strip()
-                  break
+          contract_file = ""
 
-          print(request_id)
+          for line in body.splitlines():
+              stripped = line.strip()
+              if stripped.startswith("- Request ID:"):
+                  request_id = stripped.split(":", 1)[1].strip()
+              elif stripped.startswith("- Contract file:"):
+                  contract_file = stripped.split(":", 1)[1].strip().strip("`").strip()
+
+          # Keep the request ID available to the always() status/event steps,
+          # even when the API PR description is malformed.
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"request_id={request_id}\n")
+              output.write(f"contract_file={contract_file}\n")
+
+          if not request_id:
+              print("No API request ID found. Running repository-wide validation for this maintenance PR.")
+              sys.exit(0)
+
+          if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", request_id):
+              print("::error::PR Request ID contains unsupported characters.")
+              sys.exit(1)
+
+          if not contract_file:
+              print("::error::API-created PR contains a Request ID but no Contract file entry.")
+              sys.exit(1)
+
+          path = PurePosixPath(contract_file)
+          if (
+              path.is_absolute()
+              or ".." in path.parts
+              or not contract_file.startswith("input/contracts/")
+              or path.suffix.lower() != ".json"
+              or not re.fullmatch(r"[A-Za-z0-9_./-]+", contract_file)
+          ):
+              print("::error::Contract file must be a .json file under input/contracts/.")
+              sys.exit(1)
+
+          if not os.path.isfile(contract_file):
+              print(f"::error::Contract file does not exist in the PR checkout: {contract_file}")
+              sys.exit(1)
+
+          print(f"Found API request ID: {request_id}")
+          print(f"Contract-scoped CI file: {contract_file}")
           PY
-          )"
-          echo "request_id=$REQUEST_ID" >> "$GITHUB_OUTPUT"
-          if [ -n "$REQUEST_ID" ]; then
-            echo "Found API request ID: $REQUEST_ID"
-          else
-            echo "No API request ID found. Registry events will be skipped for this PR."
-          fi
 
       - name: Record CI started
         if: steps.contract_metadata.outputs.request_id != ''
@@ -67,8 +102,16 @@ jobs:
 
       - name: Validate ingestion contract
         id: validate_contract
+        env:
+          CONTRACT_FILE: ${{ steps.contract_metadata.outputs.contract_file }}
         run: |
-          python services/contract_validator.py
+          if [ -n "$CONTRACT_FILE" ]; then
+            echo "Validating only the submitted contract: $CONTRACT_FILE"
+            python services/contract_validator.py "$CONTRACT_FILE"
+          else
+            echo "No API contract path supplied; validating all repository contracts."
+            python services/contract_validator.py
+          fi
 
       - name: Record contract validation result
         if: always() && steps.contract_metadata.outputs.request_id != ''
@@ -87,8 +130,26 @@ jobs:
 
       - name: Generate Iceberg DDL
         id: generate_ddl
+        env:
+          CONTRACT_FILE: ${{ steps.contract_metadata.outputs.contract_file }}
         run: |
-          python services/ddl_generator.py
+          mkdir -p output
+          # Each hosted GitHub runner has an isolated workspace. Remove stale
+          # SQL files before generation so the artifact contains only this run's DDL.
+          find output -maxdepth 1 -type f -name '*.sql' -delete
+
+          if [ -n "$CONTRACT_FILE" ]; then
+            echo "Generating DDL only for: $CONTRACT_FILE"
+            python services/ddl_generator.py "$CONTRACT_FILE"
+          else
+            echo "No API contract path supplied; generating DDL for repository contracts."
+            python services/ddl_generator.py
+          fi
+
+          if ! compgen -G "output/*.sql" > /dev/null; then
+            echo "::error::DDL generation completed without producing any SQL files."
+            exit 1
+          fi
 
       - name: Record DDL generation result
         if: always() && steps.contract_metadata.outputs.request_id != ''
