@@ -1,0 +1,41 @@
+{
+  "request_id": "customer-address-poc-20261228-001",
+  "table_name": "customer_address_poc",
+  "catalog": "metadata_control_poc",
+  "schema": "bronze",
+  "table_format": "ICEBERG",
+  "contact": "data-platform-poc",
+  "version": "1.0",
+  "columns": [
+    {
+      "name": "address_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "customer_id",
+      "data_type": "BIGINT",
+      "nullable": false
+    },
+    {
+      "name": "city",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "state",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "postal_code",
+      "data_type": "STRING",
+      "nullable": true
+    },
+    {
+      "name": "created_at",
+      "data_type": "TIMESTAMP",
+      "nullable": true
+    }
+  ]
+}
