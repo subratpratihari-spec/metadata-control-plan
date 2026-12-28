@@ -251,7 +251,8 @@ def receive_contract(contract: dict[str, Any]):
             file_stem = _safe_slug(metadata["contract_identifier"])
 
         branch_name = f"feature/contract-{_safe_slug(request_id)}"
-        file_path = f"{CONTRACT_DIRECTORY}/{file_stem}.json"
+        safe_request_id = _safe_slug(request_id)
+        file_path = f"{CONTRACT_DIRECTORY}/{file_stem}-{safe_request_id}.json"
 
         try:
             # 3. Create a GitHub feature branch from dev.
