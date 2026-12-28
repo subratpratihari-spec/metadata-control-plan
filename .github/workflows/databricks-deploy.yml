@@ -217,8 +217,8 @@ jobs:
 
           sql = Path(sys.argv[1]).read_text(encoding="utf-8")
           match = re.search(
-              r"CREATE\\s+TABLE\\s+IF\\s+NOT\\s+EXISTS\\s+"
-              r"([A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*){2})",
+              r"CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+"
+              r"([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2})",
               sql,
               re.IGNORECASE,
           )
