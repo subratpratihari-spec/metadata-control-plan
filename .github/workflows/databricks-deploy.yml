@@ -64,7 +64,7 @@ jobs:
             -u "${DATABRICKS_CLIENT_ID}:${DATABRICKS_CLIENT_SECRET}" \
             -X POST "${HOST}/oidc/v1/token" \
             -d "grant_type=client_credentials" \
-            -d "scope=all-apis")
+            -d "scope=sql")
 
           ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -er '.access_token')
 
