@@ -1,0 +1,220 @@
+
+name: Deploy Iceberg Tables to Databricks
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - 'input/**'
+      - 'services/ddl_generator.py'
+      - '.github/workflows/databricks-deploy.yml'
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-iceberg:
+    name: Deploy Iceberg Tables
+    runs-on: ubuntu-latest
+
+    steps:
+      # 1. Checkout the merged code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 2. Configure Python
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # 3. Validate contract
+      - name: Validate ingestion contracts
+        run: |
+          python services/contract_validator.py
+
+      # 4. Generate DDL
+      - name: Generate Iceberg DDL
+        run: |
+          mkdir -p output
+          find output -maxdepth 1 -type f -name '*.sql' -delete
+          python services/ddl_generator.py
+
+          if ! compgen -G "output/*.sql" > /dev/null; then
+            echo "No SQL files generated"
+            exit 1
+          fi
+
+      # 5. Authenticate with Databricks using OAuth M2M
+      - name: Authenticate with Databricks
+        id: auth
+        env:
+          DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+          DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+          DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+
+          HOST="${DATABRICKS_HOST%/}"
+
+          TOKEN_RESPONSE=$(curl -fsS \
+            -u "${DATABRICKS_CLIENT_ID}:${DATABRICKS_CLIENT_SECRET}" \
+            -X POST "${HOST}/oidc/v1/token" \
+            -d "grant_type=client_credentials" \
+            -d "scope=all-apis")
+
+          ACCESS_TOKEN=$(echo "$TOKEN_RESPONSE" | jq -er '.access_token')
+
+          echo "::add-mask::$ACCESS_TOKEN"
+          echo "DATABRICKS_TOKEN=$ACCESS_TOKEN" >> "$GITHUB_ENV"
+          echo "DATABRICKS_HOST_NORMALIZED=$HOST" >> "$GITHUB_ENV"
+
+          echo "Databricks OAuth authentication successful"
+
+      # 6. Execute generated DDL in Databricks
+      - name: Execute Iceberg DDL
+        env:
+          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+        run: |
+          set -euo pipefail
+
+          shopt -s nullglob
+          SQL_FILES=(output/*.sql)
+
+          for SQL_FILE in "${SQL_FILES[@]}"; do
+
+            echo "Executing $SQL_FILE"
+
+            SQL_STATEMENT=$(cat "$SQL_FILE")
+
+            PAYLOAD=$(jq -n \
+              --arg statement "$SQL_STATEMENT" \
+              --arg warehouse_id "$DATABRICKS_WAREHOUSE_ID" \
+              '{
+                statement: $statement,
+                warehouse_id: $warehouse_id,
+                wait_timeout: "50s",
+                on_wait_timeout: "CONTINUE"
+              }')
+
+            RESPONSE=$(curl -fsS \
+              -X POST \
+              "${DATABRICKS_HOST_NORMALIZED}/api/2.0/sql/statements" \
+              -H "Authorization: Bearer ${DATABRICKS_TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD")
+
+            STATEMENT_ID=$(echo "$RESPONSE" | jq -er '.statement_id')
+            STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+
+            echo "Statement ID: $STATEMENT_ID"
+            echo "Initial state: $STATE"
+
+            # Poll until execution completes
+            ATTEMPT=0
+
+            while [[ "$STATE" == "PENDING" || "$STATE" == "RUNNING" ]]; do
+
+              if [[ "$ATTEMPT" -ge 60 ]]; then
+                echo "Statement execution timed out"
+                exit 1
+              fi
+
+              sleep 5
+              ATTEMPT=$((ATTEMPT + 1))
+
+              RESPONSE=$(curl -fsS \
+                -X GET \
+                "${DATABRICKS_HOST_NORMALIZED}/api/2.0/sql/statements/${STATEMENT_ID}" \
+                -H "Authorization: Bearer ${DATABRICKS_TOKEN}")
+
+              STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+
+              echo "Execution state: $STATE"
+            done
+
+            if [[ "$STATE" != "SUCCEEDED" ]]; then
+              echo "Databricks SQL execution failed"
+              echo "$RESPONSE" | jq '.status'
+              exit 1
+            fi
+
+            echo "Successfully executed $SQL_FILE"
+
+          done
+
+          echo "All Iceberg DDL statements executed successfully"
+
+      # 7. Verify deployment
+      - name: Verify Iceberg table
+        env:
+          DATABRICKS_WAREHOUSE_ID: ${{ secrets.DATABRICKS_WAREHOUSE_ID }}
+        run: |
+          set -euo pipefail
+
+          VERIFY_SQL="
+            SELECT table_name, table_type
+            FROM metadata_control_poc.information_schema.tables
+            WHERE table_schema = 'bronze'
+              AND table_name = 'customer'
+          "
+
+          PAYLOAD=$(jq -n \
+            --arg statement "$VERIFY_SQL" \
+            --arg warehouse_id "$DATABRICKS_WAREHOUSE_ID" \
+            '{
+              statement: $statement,
+              warehouse_id: $warehouse_id,
+              wait_timeout: "50s",
+              on_wait_timeout: "CONTINUE"
+            }')
+
+          RESPONSE=$(curl -fsS \
+            -X POST \
+            "${DATABRICKS_HOST_NORMALIZED}/api/2.0/sql/statements" \
+            -H "Authorization: Bearer ${DATABRICKS_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD")
+
+          STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+          STATEMENT_ID=$(echo "$RESPONSE" | jq -er '.statement_id')
+
+          ATTEMPT=0
+
+          while [[ "$STATE" == "PENDING" || "$STATE" == "RUNNING" ]]; do
+            if [[ "$ATTEMPT" -ge 60 ]]; then
+              echo "Verification query timed out"
+              exit 1
+            fi
+
+            sleep 5
+            ATTEMPT=$((ATTEMPT + 1))
+
+            RESPONSE=$(curl -fsS \
+              -X GET \
+              "${DATABRICKS_HOST_NORMALIZED}/api/2.0/sql/statements/${STATEMENT_ID}" \
+              -H "Authorization: Bearer ${DATABRICKS_TOKEN}")
+
+            STATE=$(echo "$RESPONSE" | jq -r '.status.state // "UNKNOWN"')
+          done
+
+          if [[ "$STATE" != "SUCCEEDED" ]]; then
+            echo "Table verification query failed"
+            echo "$RESPONSE" | jq '.status'
+            exit 1
+          fi
+
+          COUNT=$(echo "$RESPONSE" | jq -r '.manifest.total_chunk_count // 0')
+
+          if [[ "$COUNT" == "0" ]]; then
+            echo "No table verification result returned"
+            exit 1
+          fi
+
+          echo "Table verification query succeeded"
+          echo "$RESPONSE" | jq '.manifest'
+
+          echo "Iceberg deployment workflow completed"

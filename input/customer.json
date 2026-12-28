@@ -2,7 +2,7 @@
 {
   "request_id": "REQ001",
   "table_name": "customer",
-  "catalog": "data_catalog",
+  "catalog": "metadata_control_poc",
   "schema": "bronze",
   "table_format": "ICEBERG",
   "source": {
